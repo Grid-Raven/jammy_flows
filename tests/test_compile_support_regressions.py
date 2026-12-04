@@ -360,3 +360,44 @@ def test_conditional_gaussianization_flow_compiles_with_inductor():
     for actual_tensor, eager_tensor in zip(actual, eager):
         assert torch.isfinite(actual_tensor).all()
         torch.testing.assert_close(actual_tensor, eager_tensor, rtol=1e-5, atol=1e-5)
+
+
+def _forward_subdims_flow():
+    flow = f.pdf("e1", "ggt")
+    return flow, torch.tensor([[0.3], [-0.7]], dtype=torch.float32)
+
+
+def test_forward_subdims_rejects_nonfinite_base_samples_eagerly():
+    flow, x = _forward_subdims_flow()
+    finite_targets, finite_logdets = flow.all_layer_forward_individual_subdims(x.clone(), None)
+    assert torch.isfinite(finite_targets).all()
+    assert torch.isfinite(finite_logdets["total"]).all()
+
+    nonfinite = x.clone()
+    nonfinite[1, 0] = float("nan")
+    with pytest.raises(Exception, match="nonfinite samples generated .. this should never happen!"):
+        flow.all_layer_forward_individual_subdims(nonfinite, None)
+
+
+def test_forward_subdims_compiles_fullgraph_with_finite_asynchronous_guard():
+    if not hasattr(torch, "compile"):
+        pytest.skip("torch.compile is unavailable")
+
+    flow, x = _forward_subdims_flow()
+    with torch.no_grad():
+        eager_targets, eager_logdets = flow.all_layer_forward_individual_subdims(x.clone(), None)
+        compiled = torch.compile(
+            flow.all_layer_forward_individual_subdims,
+            backend="eager",
+            fullgraph=True,
+        )
+        actual_targets, actual_logdets = compiled(x.clone(), None)
+
+        torch.testing.assert_close(actual_targets, eager_targets, rtol=0.0, atol=0.0)
+        torch.testing.assert_close(actual_logdets[0], eager_logdets[0], rtol=0.0, atol=0.0)
+        torch.testing.assert_close(actual_logdets["total"], eager_logdets["total"], rtol=0.0, atol=0.0)
+
+        nonfinite = x.clone()
+        nonfinite[0, 0] = float("inf")
+        with pytest.raises(RuntimeError, match="single nonzero value"):
+            compiled(nonfinite, None)

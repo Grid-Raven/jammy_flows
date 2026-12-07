@@ -4,7 +4,7 @@ from torch import nn
 from ..flow_options import check_flow_option, obtain_default_options, obtain_overall_flow_info
 from ..extra_functions import list_from_str, NONLINEARITIES, recheck_sampling, find_init_pars_of_chained_blocks
 from ..amortizable_mlp import AmortizableMLP
-from ..rng_fns import draw_standard_normal
+from ..rng_fns import _is_compiling, draw_standard_normal
 from ..helper_fns import contours, grid_functions
 from ..helper_fns.coverage import calculate_approximate_coverage
 from ..helper_fns.plotting.spherical import get_multiresolution_evals
@@ -3046,7 +3046,11 @@ class pdf(nn.Module):
             if(-1 in sub_manifolds):
                 logdet_per_manifold["total"]=tot_log_det
 
-            if (torch.isfinite(x) == 0).sum() > 0:
+            if _is_compiling():
+                # A Python branch on tensor contents cannot be traced and would stall the
+                # device on a host read; assert inside the compiled graph instead.
+                torch._assert_async(torch.isfinite(x).all())
+            elif (torch.isfinite(x) == 0).sum() > 0:
                 raise Exception("nonfinite samples generated .. this should never happen!")
 
             res=torch.cat(new_targets, dim=1)

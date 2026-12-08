@@ -2622,6 +2622,49 @@ class pdf(nn.Module):
         else:
             return entropy_dict
 
+    def transform_factor(self, x, preceding_targets, data_summary, index, *, inverse=False):
+        """Map one factor in default coordinates, conditioned on known preceding target coordinates.
+
+        Unlike prefix transforms, this does not evaluate preceding factors. The
+        preceding targets are in target space, not base space.
+        """
+        if self.amortize_everything or self.predict_log_normalization:
+            raise ValueError("transform_factor does not support full amortization or predicted normalization")
+        if not 0 <= index < len(self.layer_list):
+            raise ValueError("invalid factor index")
+        start, end = self.target_dim_indices[index]
+        base_start, base_end = self.base_dim_indices[index]
+        expected_width = end - start if inverse else base_end - base_start
+        if x.ndim != 2 or x.shape[1] != expected_width or preceding_targets.shape != (x.shape[0], start):
+            raise ValueError("factor coordinates or preceding targets have incorrect shape")
+
+        summary = data_summary[index] if isinstance(data_summary, list) else data_summary
+        predictors = self.mlp_predictors
+        params = None
+        if predictors[index] is not None:
+            inputs = [] if summary is None else [summary]
+            for i in range(index):
+                lo, hi = self.target_dim_indices[i]
+                inputs.append(self.layer_list[i][-1]._embedding_conditional_return(preceding_targets[:, lo:hi]))
+            if not inputs:
+                raise ValueError("conditional factor requires conditioning")
+            params = predictors[index](torch.cat(inputs, dim=1) if len(inputs) > 1 else inputs[0])
+
+        layers = self.layer_list[index]
+        offset = sum(layer.total_param_num for layer in layers) if inverse else 0
+        log_det = x.new_zeros(x.shape[0])
+        for layer in reversed(layers) if inverse else layers:
+            width = layer.total_param_num
+            if inverse:
+                offset -= width
+            extra = None if params is None else params[:, offset:offset + width]
+            mapping = layer.inv_flow_mapping if inverse else layer.flow_mapping
+            x, delta = mapping([x, 0.0], extra_inputs=extra)
+            log_det = log_det + delta
+            if not inverse:
+                offset += width
+        return x, log_det
+
     def all_layer_inverse_individual_subdims(self, 
                                              x, 
                                              data_summary, 

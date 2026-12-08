@@ -2639,30 +2639,26 @@ class pdf(nn.Module):
             raise ValueError("factor coordinates or preceding targets have incorrect shape")
 
         summary = data_summary[index] if isinstance(data_summary, list) else data_summary
-        predictors = self.mlp_predictors
         params = None
-        if predictors[index] is not None:
+        if self.mlp_predictors[index] is not None:
             inputs = [] if summary is None else [summary]
             for i in range(index):
                 lo, hi = self.target_dim_indices[i]
                 inputs.append(self.layer_list[i][-1]._embedding_conditional_return(preceding_targets[:, lo:hi]))
             if not inputs:
                 raise ValueError("conditional factor requires conditioning")
-            params = predictors[index](torch.cat(inputs, dim=1) if len(inputs) > 1 else inputs[0])
+            params = self.mlp_predictors[index](torch.cat(inputs, dim=1) if len(inputs) > 1 else inputs[0])
 
         layers = self.layer_list[index]
-        offset = sum(layer.total_param_num for layer in layers) if inverse else 0
+        extras = [None] * len(layers) if params is None else params.split(
+            [layer.total_param_num for layer in layers], dim=1
+        )
         log_det = x.new_zeros(x.shape[0])
-        for layer in reversed(layers) if inverse else layers:
-            width = layer.total_param_num
-            if inverse:
-                offset -= width
-            extra = None if params is None else params[:, offset:offset + width]
+        layer_params = list(zip(layers, extras, strict=True))
+        for layer, extra in reversed(layer_params) if inverse else layer_params:
             mapping = layer.inv_flow_mapping if inverse else layer.flow_mapping
             x, delta = mapping([x, 0.0], extra_inputs=extra)
             log_det = log_det + delta
-            if not inverse:
-                offset += width
         return x, log_det
 
     def all_layer_inverse_individual_subdims(self, 
